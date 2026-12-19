@@ -98,10 +98,10 @@ function makeStage(el,span,fragment,isArt=false){
  const u=Object.fromEntries(['rot','lens','kind','scale','offset'].map(n=>[n,gl.getUniformLocation(program,n)]));
  const parts=[];
  function mesh(p,n,idx,detail){
-  const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-  function upload(data,type){gl.bindBuffer(type,gl.createBuffer());gl.bufferData(type,data,gl.STATIC_DRAW)}
+  const buffers=[];const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+  function upload(data,type){const buf=gl.createBuffer();buffers.push(buf);gl.bindBuffer(type,buf);gl.bufferData(type,data,gl.STATIC_DRAW)}
   [p,n,detail].forEach((x,i)=>{if(!x)return;upload(x,gl.ARRAY_BUFFER);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i===2?2:3,gl.FLOAT,false,0,0)});
-  upload(idx,gl.ELEMENT_ARRAY_BUFFER);parts.push({vao,count:idx.length})
+  upload(idx,gl.ELEMENT_ARRAY_BUFFER);parts.push({vao,buffers,count:idx.length})
  }
  const {sin,cos}=Math;
  const X=a=>[1,0,0,0,cos(a),sin(a),0,-sin(a),cos(a)];
@@ -152,7 +152,10 @@ function makeStage(el,span,fragment,isArt=false){
   document.addEventListener('visibilitychange',run)
  }
  el.addEventListener('webglcontextlost',()=>{on=false;el.classList.remove('ready');el.hidden=true;if(isArt)$('.control').hidden=true;else $('.slide').hidden=true});
- return {mesh,resize,reset(){pitch=yaw=0;draw()},play(val){on=val;run()},expand(val){k=val;draw()}}
+ return {mesh,resize,upgrade(bodies){
+  for(const item of parts){ gl.deleteVertexArray(item.vao);item.buffers.forEach(b=>gl.deleteBuffer(b)) }
+  parts.length=0;bodies.forEach(body=>mesh(...body));draw()
+ },reset(){pitch=yaw=0;draw()},play(val){on=val;run()},expand(val){k=val;draw()}}
 }
 // Arc-length spacing keeps the sculpture's metallic ribs uniform.
 function sculpture(el){
@@ -234,7 +237,29 @@ function buildPump(el,parts){
   }`);
  parts.forEach(data=>s.mesh(...data));s.resize();el.classList.add('ready');return s
 }
-function unpack(bytes){
+function shaded(points,index){
+ const normal=new Float32Array(index.length*3),adj=Array.from({length:points.length/3},()=>[]);
+ const flat=new Float32Array(index.length*3),out=new Float32Array(index.length*3);
+ for(let j=0;j<index.length;j++){const v=index[j];adj[v].push(j);flat.set(points.subarray(v*3,v*3+3),j*3)}
+ for(let j=0;j<flat.length;j+=9){
+  const ax=flat[j+3]-flat[j],ay=flat[j+4]-flat[j+1],az=flat[j+5]-flat[j+2],
+   bx=flat[j+6]-flat[j],by=flat[j+7]-flat[j+1],bz=flat[j+8]-flat[j+2];
+  const x=ay*bz-az*by,y=az*bx-ax*bz,z=ax*by-ay*bx,m=Math.hypot(x,y,z)||1;
+  for(let o=j;o<j+9;o+=3)normal.set([x/m,y/m,z/m],o)
+ }
+ for(let j=0;j<index.length;j++){
+  let x=0,y=0,z=0;const o=j*3;
+  for(const id of adj[index[j]]){
+   const r=id*3;
+   if(normal[o]*normal[r]+normal[o+1]*normal[r+1]+normal[o+2]*normal[r+2]>.8){
+    x+=normal[r];y+=normal[r+1];z+=normal[r+2]
+   }
+  }
+  const m=Math.hypot(x,y,z)||1;out.set([x/m,y/m,z/m],o)
+ }
+ return [flat,out,Uint16Array.from(index,(_,i)=>i)]
+}
+function unpack(bytes,coarse=false){
  const a=new Int16Array(bytes);
  let pos=0;
  function read(count,scale){
@@ -248,6 +273,7 @@ function unpack(bytes){
  const bodies=Array.from({length:16},()=>{
   const verts=3*a[pos++],indices=a[pos++];
   if(verts<=0||indices<=0||indices%3)throw Error('mesh');
+  if(coarse)return shaded(read(verts,100000),read(indices,0));
   return [read(verts,320000),read(verts,32767),read(indices,0)]
  });
  if(pos!==a.length)throw Error('mesh size');
@@ -269,9 +295,29 @@ async function readPump(){
  const data=(x,type)=>new type(Uint8Array.from(atob(x),c=>c.charCodeAt(0)).buffer);
  return window.pumpMesh.map(([p,n,i])=>[data(p,Float32Array),data(n,Float32Array),data(i,Uint16Array)])
 }
-function loadPump(){return loading??=readPump().catch(err=>{loading=null;throw err})}
+let original,preview;
+function detailed(){
+ return loading??=readPump().then(data=>{
+  original=data;
+  if(pump){pump.upgrade(data);$('.viewer .hint').innerHTML=(english?en:zh).hint}
+  return data
+ }).catch(err=>{loading=null;throw err})
+}
+async function loadPump(){
+ if(original)return original;
+ const full=detailed();full.catch(()=>{});
+ if(typeof DecompressionStream==='undefined'||!window.previewMesh)return full;
+ try{
+  if(!preview){
+   const data=Uint8Array.from(atob(window.previewMesh),c=>c.charCodeAt(0));
+   const input=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
+   preview=unpack(await new Response(input).arrayBuffer(),true)
+  }
+  return original||preview
+ }catch{return full}
+}
 function warmModel(){
- if(!navigator.connection?.saveData&&!navigator.connection?.effectiveType?.includes('2g'))loadPump().catch(()=>{})
+ if(!navigator.connection?.saveData&&!navigator.connection?.effectiveType?.includes('2g'))detailed().catch(()=>{})
 }
 $('#iva').addEventListener('pointerenter',warmModel,{once:true});
 $('#iva').addEventListener('focus',warmModel,{once:true});
@@ -302,7 +348,7 @@ async function showPump(){
   if(!modal.open||viewer.hidden)return;
   if(!pump)pump=buildPump($('#gear'),bodies);
   $('#gear').hidden=false;$('.slide').hidden=false;
-  pump.reset();update(56);pump.resize();range.disabled=false;
+  pump.reset();update(56);pump.resize();range.disabled=false;if(!original){$('.viewer .hint').textContent=l('轻量模型 · 可拖动旋转和展开，画面仅用于观察结构','Lightweight preview · Drag to rotate or use the slider to inspect the structure');return}
   $('.viewer .hint').innerHTML=(english?en:zh).hint
  }catch{
   $('#gear').hidden=true;$('.slide').hidden=true;
@@ -532,7 +578,7 @@ all('[data-open]').forEach(a=>a.addEventListener('click',e=>{e.preventDefault();
 $('#close').onclick=()=>modal.close();
 modal.addEventListener('click',e=>{if(e.target!==modal)return;const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()});
 modal.addEventListener('close',()=>{cancelFilm();motion()});
-if(['#iva','#wisland'].includes(location.hash))open(location.hash.slice(1));
+if(['#iva','#wisland'].includes(location.hash))window.addEventListener('DOMContentLoaded',()=>open(location.hash.slice(1)),{once:true});
 if('serviceWorker' in navigator&&location.protocol==='https:'){
  window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}),{once:true})
 }
