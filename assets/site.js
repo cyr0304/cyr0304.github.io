@@ -314,6 +314,94 @@ const tools=document.createElement('div'),progress=document.createElement('span'
 tools.className='filmtools';tools.hidden=true;
 progress.setAttribute('role','status');tools.append(progress,retry,quality);vid.after(tools);
 let chapter=0,objectUrl,fileName='',hd=false,trial=0,watchdog=0,serial=0;
+// Each clip is an independent fragmented MP4. The reel appends the
+// very same samples on one timeline. A second view reuses received bytes.
+const mime='video/mp4; codecs="avc1.64001f"';
+const canStream=!!window.MediaSource?.isTypeSupported(mime)&&!!window.ReadableStream;
+const clipInfo={
+ iva:[169086,16,[23975,35640,67279,91210,117707,146404,168886]],
+ wis:[182550,15.75,[29654,56088,78755,106056,129350,155450,182350]]
+};
+const streams=new Map();
+function partsOf(key){
+ if(streams.has(key))return streams.get(key);
+ const [size,,ends]=clipInfo[key];
+ const chunks=ends.map(()=>{
+  let done,fail;
+  const result=new Promise((res,rej)=>{done=res;fail=rej});
+  result.catch(()=>{});
+  return {done,fail,result}
+ });
+ const list=chunks.map(c=>c.result);streams.set(key,list);
+ (async()=>{
+  const path='assets/'+key+'-stream.mp4';
+  const cache=await (async()=>{try{return await caches.open('yurui-stream-v1')}catch{return null}})();
+  const saved=await cache?.match(path).catch(()=>null);
+  let cursor=0;
+  for(let n=0;n<2;n++){
+   const controller=new AbortController();if('serviceWorker' in navigator&&location.protocol==='https:'){
+ window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}),{once:true})
+}
+let timer;
+   function arm(){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),n?14000:7000)}
+   try{
+    arm();
+    const resp=!n&&saved?saved:await fetch(path+(n?'?retry=1':''),{signal:controller.signal});
+    if(!resp.ok)throw Error('video unavailable');
+    const bytes=new Uint8Array(size),reader=resp.body.getReader();
+    let pos=0;
+    while(pos<size){
+     const {done,value}=await reader.read();
+     if(done)throw Error('incomplete video');
+     arm();bytes.set(value,pos);pos+=value.length;
+     while(cursor<ends.length&&pos>=ends[cursor]){
+      chunks[cursor].done(bytes.slice(ends[cursor-1]||0,ends[cursor]));cursor++
+     }
+    }
+    if(!saved||n)cache?.put(path,new Response(bytes,{headers:{'Content-Type':'video/mp4'}})).catch(()=>{});
+    return
+   }catch(err){
+    if(n){streams.delete(key);chunks.forEach(c=>c.fail(err))}
+   }finally{clearTimeout(timer)}
+  }
+ })().catch(err=>{streams.delete(key);chunks.forEach(c=>c.fail(err))});
+ return list
+}
+function attachStream(file,sid){
+ const reel=file==='reel',keys=reel?['iva','wis']:[file],queues=keys.map(partsOf);
+ const media=new MediaSource();
+ objectUrl=URL.createObjectURL(media);
+ media.addEventListener('sourceopen',async()=>{
+  if(sid!==serial)return;
+  try{
+   media.duration=reel?31.75:clipInfo[file][1];
+   const buffer=media.addSourceBuffer(mime);
+   for(let i=0;i<queues.length;i++){
+    if(i)buffer.timestampOffset=16;
+    for(const chunk of queues[i]){
+     const bytes=await chunk;
+     if(sid!==serial||media.readyState!=='open')return;
+     await new Promise((resolve,reject)=>{
+      const finish=()=>{buffer.onupdateend=buffer.onerror=buffer.onabort=null};
+      buffer.onupdateend=()=>{finish();resolve()};
+      buffer.onerror=buffer.onabort=()=>{finish();reject(Error('decode'))};
+      buffer.appendBuffer(bytes)
+     })
+    }
+   }
+   if(sid===serial&&media.readyState==='open')media.endOfStream()
+  }catch{if(sid===serial)vid.onerror?.()}
+ },{once:true});
+ vid.src=objectUrl
+}
+if(canStream&&!navigator.connection?.saveData&&!navigator.connection?.effectiveType?.includes('2g')){
+ const prime=()=>partsOf('iva');
+ const btn=$('[data-open="reel"]');
+ btn.addEventListener('pointerenter',prime,{once:true});
+ btn.addEventListener('focus',prime,{once:true});
+ setTimeout(()=>{if(!document.hidden&&!modal.open)prime()},1000)
+}
+
 async function seek(time){
  chapter=time;
  if(!vid.readyState)return;
@@ -356,7 +444,7 @@ function startClip(file,isHD,time,attempt){
  }
  function clear(){
   clearTimeout(watchdog);retry.hidden=true;
-  progress.textContent=hd?l('高清 · 576p','Higher · 576p'):l('流畅 · 432p','Lite · 432p')
+  progress.textContent=hd?l('高清 · 576p','Higher · 576p'):l('流畅 · 360p','Lite · 360p')
  }
  vid.onloadedmetadata=()=>{if(chapter>0)vid.currentTime=chapter};
  vid.onplaying=clear;vid.onwaiting=busy;
@@ -366,7 +454,9 @@ function startClip(file,isHD,time,attempt){
   if(!trial)return switchQuality(false,true);
   clearTimeout(watchdog);progress.textContent=l('加载失败','Load failed');retry.hidden=false
  };
- busy();vid.src='assets/'+file+(hd?'-web':'-lite')+'.mp4'+(trial?'?retry=1':'');
+ busy();
+ if(!hd&&canStream&&!trial)attachStream(file,sid);
+ else vid.src='assets/'+file+(hd?'-web':'-smooth')+'.mp4'+(trial?'?retry=1':'');
  vid.play().catch(()=>{if(serial===sid&&!vid.error)clear()})
 }
 quality.onclick=()=>switchQuality(!hd);
