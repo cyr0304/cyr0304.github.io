@@ -189,3 +189,9 @@ dialog{width:95%;border-radius:18px}.inside{padding:15px}.bar{padding:14px 16px}
 @media(min-width:741px){html:lang(en) summary small{width:108px}html:lang(en) details p{margin-left:136px}}
 @media(max-width:440px){html:lang(en) .wis .picture img{left:53%}}
 @media(max-width:355px){.mail a{font-size:17px}.mail{gap:4px}}
+
+.filmtools{display:flex;gap:12px;align-items:center;font-size:13px;color:var(--muted);padding:10px 2px 2px}
+.filmtools span{margin-right:auto}
+.filmtools button{color:var(--pink);padding:5px 11px;border:1px solid var(--line);border-radius:22px}
+.filmtools button:hover{background:#ffb8c613}
+@media(max-width:420px){.filmtools{font-size:12px;gap:5px}.filmtools button{padding:6px}}

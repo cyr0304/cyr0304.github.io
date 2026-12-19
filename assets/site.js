@@ -69,69 +69,94 @@ function fetchScript(name,attempt=0){
   document.head.append(script)
  })
 }
-const graphics=fetchScript('three.min').then(()=>{// Real-time studio studies. All geometry and lighting are local.
-(() => {
-const {Scene,OrthographicCamera,WebGLRenderer,Mesh,Group,Vector3,BufferAttribute,BufferGeometry,ShaderMaterial,TubeGeometry,Curve} = window.T;
-const reduced = matchMedia('(prefers-reduced-motion:reduce)');
-function stage(canvas,span){
- const renderer=new WebGLRenderer({canvas,antialias:true,alpha:true,preserveDrawingBuffer:true});
- const scene=new Scene(),group=new Group(),camera=new OrthographicCamera(-1,1,1,-1,.1,100);
- camera.position.z=22; scene.add(group);
- let pitch=0,yaw=0,start,frame=0,on=false,shown=false,previous,ts=0;
- const draw=()=>{if(!canvas.clientWidth)return;renderer.render(scene,camera)};
- function resize(){
-  const w=canvas.clientWidth,h=canvas.clientHeight;
+// Minimal orthographic WebGL renderer for the two existing materials.
+function makeStage(el,span,fragment,isArt=false){
+ const gl=el.getContext('webgl2',{alpha:true,antialias:true,preserveDrawingBuffer:false});
+ if(!gl)throw new Error('WebGL2 unavailable');
+ const program=gl.createProgram();
+ function shader(type,src){
+  const sh=gl.createShader(type);
+  gl.shaderSource(sh,'#version 300 es\nprecision highp float;\n'+src);gl.compileShader(sh);
+  if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
+  gl.attachShader(program,sh);gl.deleteShader(sh)
+ }
+ shader(gl.VERTEX_SHADER,`
+ layout(location=0) in vec3 position;
+ layout(location=1) in vec3 normal;
+ layout(location=2) in vec2 detail;
+ uniform mat3 rot; uniform vec2 lens; uniform float scale,offset;
+ out vec3 N,P;out vec2 U;out float ao;
+ void main(){
+  N=rot*normal;P=position;U=vec2(detail.x,0.);ao=detail.y;
+  vec3 p=rot*(position+vec3(0.,offset,0.))*scale;
+  gl_Position=vec4(p.xy*lens,-p.z*.06,1.);
+ }`);
+ shader(gl.FRAGMENT_SHADER,'out vec4 pixel;\n'+fragment.replaceAll('varying ','in ').replaceAll('gl_FragColor','pixel'));
+ gl.linkProgram(program);
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.enable(gl.CULL_FACE);
+ const u=Object.fromEntries(['rot','lens','kind','scale','offset'].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const parts=[];
+ function mesh(p,n,idx,detail){
+  const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+  function upload(data,type){gl.bindBuffer(type,gl.createBuffer());gl.bufferData(type,data,gl.STATIC_DRAW)}
+  [p,n,detail].forEach((x,i)=>{if(!x)return;upload(x,gl.ARRAY_BUFFER);gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,i===2?2:3,gl.FLOAT,false,0,0)});
+  upload(idx,gl.ELEMENT_ARRAY_BUFFER);parts.push({vao,count:idx.length})
+ }
+ const {sin,cos}=Math;
+ const X=a=>[1,0,0,0,cos(a),sin(a),0,-sin(a),cos(a)];
+ const Y=a=>[cos(a),0,-sin(a),0,1,0,sin(a),0,cos(a)];
+ const Z=a=>[cos(a),sin(a),0,-sin(a),cos(a),0,0,0,1];
+ const mul=(a,b)=>a.map((_,i)=>{const r=i%3,c=i-r;return a[r]*b[c]+a[r+3]*b[c+1]+a[r+6]*b[c+2]});
+ const base=isArt?[X(-.28),Y(.28),Z(-.72)]:[X(.44),Y(-.62),Z(.08)];
+ const offsets=[-28,52,-60,10,10,37,10,37,8,8,-37,-37,-64,-64,-64,-64];
+ let pitch=0,yaw=0,k=.56,start,frame=0,on=false,shown=false,prev=0,ts=0,w=0,h=0;
+ function draw(){
   if(!w||!h)return;
-  renderer.setPixelRatio(Math.min(2,1500/Math.max(w,h),Math.max(1.5,devicePixelRatio)));
-  renderer.setSize(w,h,false);
-  const size=span/2*Math.max(1,h/w);
-  Object.assign(camera,{left:-size*w/h,right:size*w/h,top:size,bottom:-size});camera.updateProjectionMatrix();draw()
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const rot=[Y(yaw),X(pitch),X(.12*sin(ts*.44)),Y(.34*sin(ts*.27)),...base].reduce(mul);
+  gl.uniformMatrix3fv(u.rot,false,rot);gl.uniform1f(u.scale,isArt?1:46/(1+.73*k));
+  parts.forEach(({vao,count},i)=>{
+   gl.bindVertexArray(vao);gl.uniform1f(u.kind,i);
+   gl.uniform1f(u.offset,isArt?0:-.041+(.001*offsets[i]+.002)*k);
+   gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,0)
+  })
  }
- function rotate(){group.rotation.set(pitch,yaw,0,'YXZ');draw()}
- canvas.addEventListener('pointerdown',e=>{start=[e.clientX,e.clientY,pitch,yaw];canvas.setPointerCapture(e.pointerId)});
- canvas.addEventListener('pointermove',e=>{if(!start)return;
-  pitch=start[2]+(e.clientY-start[1])*.009;yaw=start[3]+(e.clientX-start[0])*.009;rotate()});
- canvas.onlostpointercapture=()=>start=null;
- canvas.addEventListener('keydown',e=>{
-  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return;e.preventDefault();
-  if(e.key==='Home')pitch=yaw=0;
+ function resize(){
+  w=el.clientWidth;h=el.clientHeight;
+  if(!w||!h)return;
+  const d=Math.min(2,(isArt?1140:1500)/Math.max(w,h),Math.max(1.35,devicePixelRatio));
+  if(el.width!==Math.round(w*d)||el.height!==Math.round(h*d)){el.width=Math.round(w*d);el.height=Math.round(h*d)}
+  gl.viewport(0,0,el.width,el.height);
+  const z=2*Math.min(w,h)/span;
+  gl.uniform2f(u.lens,z/w,z/h);draw()
+ }
+ el.addEventListener('pointerdown',e=>{start=[e.clientX,e.clientY,pitch,yaw];el.setPointerCapture(e.pointerId)});
+ el.addEventListener('pointermove',e=>{if(!start)return;pitch=start[2]+(e.clientY-start[1])*.009;yaw=start[3]+(e.clientX-start[0])*.009;draw()});
+ el.onlostpointercapture=()=>start=null;
+ el.addEventListener('keydown',e=>{
+  if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return;
+  e.preventDefault();if(e.key==='Home')pitch=yaw=0;
   yaw+=(e.key==='ArrowRight')*.12-(e.key==='ArrowLeft')*.12;
-  pitch+=(e.key==='ArrowDown')*.12-(e.key==='ArrowUp')*.12;rotate()
+  pitch+=(e.key==='ArrowDown')*.12-(e.key==='ArrowUp')*.12;draw()
  });
- new ResizeObserver(resize).observe(canvas);
  function tick(t){
-  if(!on||!shown||document.hidden){previous=0;frame=0;return}
-  frame=requestAnimationFrame(tick);
-  if(t-previous<32)return;
-  if(!start){ts+=Math.min(70,t-previous)*.001;group.children[0].rotation.y=.34*Math.sin(ts*.27);group.children[0].rotation.x=.12*Math.sin(ts*.44);draw()}
-  previous=t
+  if(!on||!shown||document.hidden){frame=prev=0;return}
+  frame=requestAnimationFrame(tick);if(t-prev<32)return;
+  if(!start){ts+=Math.min(70,t-prev)*.001;draw()}prev=t
  }
- function run(){if(!frame)frame=requestAnimationFrame(tick)}
- new IntersectionObserver(([entry])=>{shown=entry.isIntersecting;run()}).observe(canvas);
- document.addEventListener('visibilitychange',run);
- return {group,draw,resize,reset(){pitch=yaw=0;rotate()},play(val){on=val;run()}};
+ function run(){if(!frame&&on&&shown&&!document.hidden)frame=requestAnimationFrame(tick)}
+ new ResizeObserver(resize).observe(el);
+ if(isArt){
+  new IntersectionObserver(([e])=>{shown=e.isIntersecting;run()}).observe(el);
+  document.addEventListener('visibilitychange',run)
+ }
+ el.addEventListener('webglcontextlost',()=>{on=false;el.classList.remove('ready');el.hidden=true;if(isArt)$('.control').hidden=true;else $('.slide').hidden=true});
+ return {mesh,resize,reset(){pitch=yaw=0;draw()},play(val){on=val;run()},expand(val){k=val;draw()}}
 }
+// Arc-length spacing keeps the sculpture's metallic ribs uniform.
 function sculpture(el){
- const s=stage(el,8.15);
- class Knot extends Curve{
-  getPoint(t,v=new Vector3()){
-   t*=Math.PI*2;
-   return v.set(Math.sin(t)+2*Math.sin(2*t),Math.cos(t)-2*Math.cos(2*t),-1.12*Math.sin(3*t))
-  }
- }
- const curve=new Knot();curve.arcLengthDivisions=1200;
- const geo=new TubeGeometry(curve,720,.77,96,true);
- const pos=geo.attributes.position,occ=new Float32Array(pos.count),v=new Vector3(),pts=curve.getSpacedPoints(64);
- for(let i=0;i<pos.count;i++){
-  v.fromBufferAttribute(pos,i);let sum=0;
-  for(let j=0;j<64;j++){let d=v.distanceToSquared(pts[j]);sum+=1/(d*d)}
-  occ[i]=Math.min(1,Math.max(.12,1.12-(sum-7.1)*.27))
- }
- geo.setAttribute('occlusion',new BufferAttribute(occ,1));
- const mat=new ShaderMaterial({vertexShader:`
- varying vec3 N;varying vec2 U;varying float ao;attribute float occlusion;
- void main(){U=uv;ao=occlusion; N=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}
- `,fragmentShader:`
+ const s=makeStage(el,8.15,`
  varying vec3 N;varying vec2 U;varying float ao;
  float strip(float x,float width){return exp(-x*x/(width*width));}
  void main(){
@@ -157,22 +182,43 @@ function sculpture(el){
  c*=mix(.16,1.,ao);
  c+=vec3(.015,.01,.025);
  gl_FragColor=vec4(c,1.);
- }`});
- const spin=new Group(),object=new Mesh(geo,mat);
- object.rotation.set(-.28,.28,-.72);spin.add(object);s.group.add(spin);s.resize();el.classList.add('ready');
- s.play(!reduced.matches); return s
+ }`,true);
+ const {sin,cos,hypot,PI}=Math;
+ const point=t=>[sin(t)+2*sin(2*t),cos(t)-2*cos(2*t),-1.12*sin(3*t)];
+ const sub=(a,b)=>a.map((x,i)=>x-b[i]);
+ const unit=v=>{const l=hypot(...v);return v.map(x=>x/l)};
+ const cross=([a,b,c],[x,y,z])=>[b*z-c*y,c*x-a*z,a*y-b*x];
+ const len=[0],steps=1600,step=PI*2/steps;
+ for(let i=1;i<=steps;i++)len.push(len[i-1]+hypot(...sub(point(i*step),point((i-1)*step))));
+ const L=512,R=64,points=[];let id=1;
+ for(let i=0;i<=L;i++){
+  const d=len[steps]*i/L;while(id<steps&&len[id]<d)id++;
+  points.push(point(step*(id-1+(d-len[id-1])/(len[id]-len[id-1]))))
+ }
+ const count=(L+1)*(R+1);
+ const p=new Float32Array(count*3),n=new Float32Array(count*3),detail=new Float32Array(count*2),idx=new Uint16Array(L*R*6);
+ let at=0;
+ for(let i=0;i<=L;i++){
+  const axis=unit(sub(points[(i+1)%L],points[(i+L-1)%L]));
+  const A=unit(cross(axis,[0,0,1])),B=cross(axis,A);
+  for(let j=0;j<=R;j++){
+   const a=j*2*PI/R,ix=i*(R+1)+j,off=3*ix;
+   for(let r=0;r<3;r++){
+    n[off+r]=-cos(a)*A[r]+sin(a)*B[r];p[off+r]=points[i][r]+.77*n[off+r]
+   }
+   let sum=0;
+   for(let h=0;h<L;h+=8){
+    const center=points[h],x=p[off]-center[0],y=p[off+1]-center[1],z=p[off+2]-center[2],q=x*x+y*y+z*z;
+    sum+=1/(q*q)
+   }
+   detail[ix*2]=i/L;detail[ix*2+1]=Math.min(1,Math.max(.12,1.12-(sum-7.1)*.27));
+   if(i<L&&j<R){const b=ix+R+1;idx.set([ix,b,ix+1,b,b+1,ix+1],at);at+=6}
+  }
+ }
+ s.mesh(p,n,idx,detail);s.resize();el.classList.add('ready');return s
 }
-function pump(el){
- const s=stage(el,8),obj=new Group();
- const decode=(str,type)=>new type(Uint8Array.from(atob(str),c=>c.charCodeAt(0)).buffer);
- window.pumpMesh.forEach(([position,normal,index],i)=>{
-  const g=new BufferGeometry();g.setAttribute('position',new BufferAttribute(decode(position,Float32Array),3));
-  if(index)g.setIndex(new BufferAttribute(decode(index,Uint16Array),1));
-  if(normal)g.setAttribute('normal',new BufferAttribute(decode(normal,Float32Array),3));else g.computeVertexNormals();
-  const mat=new ShaderMaterial({uniforms:{kind:{value:i}},vertexShader:`
-  varying vec3 N,P;
-  void main(){N=normalMatrix*normal;P=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}
-  `,fragmentShader:`
+function buildPump(el,parts){
+ const s=makeStage(el,8,`
   varying vec3 N,P;uniform float kind;
   void main(){
    vec3 n=normalize(N);vec3 r=reflect(vec3(0.,0.,-1.),n);
@@ -185,27 +231,59 @@ function pump(el){
    c+=vec3(.65,.72,.9)*pow(1.-abs(n.z),3.)+vec3(.63,.34,.4)*pow(max(0.,r.x),8.);
    c+=.02*fract(sin(dot(gl_FragCoord.xy,vec2(41.6,76.1)))*4242.);
    gl_FragColor=vec4(c,1.);
-  }`});
-  const m=new Mesh(g,mat);obj.add(m)
- });
- obj.rotation.set(.44,-.62,.08,'XYZ');s.group.add(obj);
- function expand(k){
-  const offsets=[-28,52,-60,10,10,37,10,37,8,8,-37,-37,-64,-64,-64,-64];
-  obj.children.forEach((m,i)=>m.position.y=-.041+(.001*offsets[i]+.002)*k);
-  obj.scale.setScalar(46/(1+.73*k));s.draw()
- }
- expand(.56);s.resize();el.classList.add('ready');return {...s,expand}
+  }`);
+ parts.forEach(data=>s.mesh(...data));s.resize();el.classList.add('ready');return s
 }
-window.portfolio3D={sculpture,pump};
-})();
-
-
- return window.portfolio3D
-}).catch(()=>null);
-graphics.then(engine=>{
- if(!engine)return;
- try{art=engine.sculpture($('#knot'));$('.control').hidden=false;motion()}catch{$('#knot').hidden=true}
+function unpack(bytes){
+ const a=new Int16Array(bytes);
+ let pos=0;
+ function read(count,scale){
+  const output=scale?new Float32Array(count):new Uint16Array(count);
+  for(let i=0;i<3;i++){
+   let value=0;
+   for(let j=i;j<count;j+=3){value=(value+a[pos++])<<16>>16;output[j]=scale?value/scale:value}
+  }
+  return output
+ }
+ const bodies=Array.from({length:16},()=>{
+  const verts=3*a[pos++],indices=a[pos++];
+  if(verts<=0||indices<=0||indices%3)throw Error('mesh');
+  return [read(verts,320000),read(verts,32767),read(indices,0)]
+ });
+ if(pos!==a.length)throw Error('mesh size');
+ return bodies
+}
+async function readPump(){
+ if(typeof DecompressionStream!=='undefined'){
+  for(let i=0;i<2;i++){
+   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),i?17000:10000);
+   try{
+    const res=await fetch('assets/sw16-v1.bin'+(i?'?retry=1':''),{signal:abort.signal});
+    if(!res.ok)throw Error('model');
+    return unpack(await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+   }catch{}finally{clearTimeout(timer)}
+  }
+ }
+ // Compatibility path for older browsers.
+ if(!window.pumpMesh)await fetchScript('pump');
+ const data=(x,type)=>new type(Uint8Array.from(atob(x),c=>c.charCodeAt(0)).buffer);
+ return window.pumpMesh.map(([p,n,i])=>[data(p,Float32Array),data(n,Float32Array),data(i,Uint16Array)])
+}
+function loadPump(){return loading??=readPump().catch(err=>{loading=null;throw err})}
+function warmModel(){
+ if(!navigator.connection?.saveData&&!navigator.connection?.effectiveType?.includes('2g'))loadPump().catch(()=>{})
+}
+$('#iva').addEventListener('pointerenter',warmModel,{once:true});
+$('#iva').addEventListener('focus',warmModel,{once:true});
+if('IntersectionObserver' in window){
+ const observe=new IntersectionObserver(([e])=>{if(e.isIntersecting){observe.disconnect();warmModel()}},{threshold:.16});
+ observe.observe($('#iva'))
+}
+requestAnimationFrame(()=>{
+ try{art=sculpture($('#knot'));$('.control').hidden=false;motion()}catch{$('#knot').hidden=true}
 });
+
+
 $('#motion').onclick=()=>{playing=!playing;motion()};
 matchMedia('(prefers-reduced-motion:reduce)').addEventListener('change',e=>{playing=!e.matches;motion()});
 function update(val){
@@ -213,19 +291,17 @@ function update(val){
 }
 range.oninput=()=>update(+range.value);
 $('#reset').onclick=()=>{pump?.reset();update(0)};
-function loadPump(){
- if(!loading)loading=Promise.all([graphics,fetchScript('pump')]);
- return loading
-}
+
 async function showPump(){
  vid.pause();vid.hidden=true;viewer.hidden=false;
  $('#mode3d').classList.add('selected');$('#modeVid').classList.remove('selected');
  try{
   range.disabled=true;
   $('.viewer .hint').textContent=l('正在加载模型，可先看项目视频…','Loading model. Video is available while you wait.');
-  await loadPump();
+  const bodies=await loadPump();
   if(!modal.open||viewer.hidden)return;
-  if(!pump)pump=portfolio3D.pump($('#gear'));
+  if(!pump)pump=buildPump($('#gear'),bodies);
+  $('#gear').hidden=false;$('.slide').hidden=false;
   pump.reset();update(56);pump.resize();range.disabled=false;
   $('.viewer .hint').innerHTML=(english?en:zh).hint
  }catch{
@@ -234,42 +310,74 @@ async function showPump(){
  }
 }
 
-// GitHub Pages supports byte ranges, including direct chapter seeks.
-const progress=document.createElement('div');
-progress.setAttribute('role','status');progress.className='hint';progress.hidden=true;
-vid.after(progress);
-let chapter=0,objectUrl;
+const tools=document.createElement('div'),progress=document.createElement('span'),quality=document.createElement('button'),retry=document.createElement('button');
+tools.className='filmtools';tools.hidden=true;
+progress.setAttribute('role','status');tools.append(progress,retry,quality);vid.after(tools);
+let chapter=0,objectUrl,fileName='',hd=false,trial=0,watchdog=0,serial=0;
 async function seek(time){
  chapter=time;
  if(!vid.readyState)return;
- if(time>0 && (!vid.seekable.length || vid.seekable.end(vid.seekable.length-1)<time) && !objectUrl){
-  const src=vid.currentSrc;
-  try {
+ if(time>0&&(!vid.seekable.length||vid.seekable.end(vid.seekable.length-1)<time)&&!objectUrl){
+  const src=vid.currentSrc,sid=serial;
+  try{
    const res=await fetch(src);
-   if(!res.ok)throw new Error();
+   if(!res.ok)throw Error();
    const data=await res.blob();
-   if(vid.currentSrc!==src||vid.hidden||!modal.open)return;
-   objectUrl=URL.createObjectURL(data);vid.src=objectUrl;
-  }catch{vid.currentTime=time}
+   if(vid.currentSrc!==src||vid.hidden||!modal.open||sid!==serial)return;
+   objectUrl=URL.createObjectURL(data);vid.src=objectUrl
+  }catch{if(sid!==serial)return;vid.currentTime=time}
  }else vid.currentTime=time;
  vid.play().catch(()=>{})
 }
 function cancelFilm(){
- vid.pause();vid.onloadedmetadata=vid.onplaying=vid.onerror=vid.onwaiting=null;
- progress.hidden=true;vid.removeAttribute('src');vid.load();if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null
+ clearTimeout(watchdog);serial++;
+ vid.pause();vid.onloadedmetadata=vid.onplaying=vid.onerror=vid.onwaiting=vid.onpause=vid.onended=null;
+ tools.hidden=true;vid.removeAttribute('src');vid.load();
+ if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null
 }
+function switchQuality(isHD,userRetry=false){
+ const time=vid.seeking||!vid.readyState?chapter:vid.currentTime;
+ startClip(fileName,isHD,time,userRetry?1:0)
+}
+function startClip(file,isHD,time,attempt){
+ cancelFilm();
+ fileName=file;chapter=time;hd=isHD;trial=attempt;tools.hidden=false;
+ quality.textContent=hd?l('切换流畅版','Use smaller video'):l('切换高清版','Higher quality');
+ retry.hidden=true;retry.textContent=l('重新加载','Reload');
+ const sid=serial;
+ function busy(){
+  clearTimeout(watchdog);
+  progress.textContent=l('正在加载…','Loading…');
+  const from=vid.currentTime;
+  watchdog=setTimeout(()=>{
+   if(sid!==serial||vid.ended||vid.currentTime>from+.15)return;
+   retry.hidden=false;progress.textContent=l('网络较慢','Slow connection')
+  },6500)
+ }
+ function clear(){
+  clearTimeout(watchdog);retry.hidden=true;
+  progress.textContent=hd?l('高清 · 576p','Higher · 576p'):l('流畅 · 432p','Lite · 432p')
+ }
+ vid.onloadedmetadata=()=>{if(chapter>0)vid.currentTime=chapter};
+ vid.onplaying=clear;vid.onwaiting=busy;
+ vid.onpause=()=>{if(!vid.error)clear()};vid.onended=clear;
+ vid.onerror=()=>{
+  if(sid!==serial)return;
+  if(!trial)return switchQuality(false,true);
+  clearTimeout(watchdog);progress.textContent=l('加载失败','Load failed');retry.hidden=false
+ };
+ busy();vid.src='assets/'+file+(hd?'-web':'-lite')+'.mp4'+(trial?'?retry=1':'');
+ vid.play().catch(()=>{if(serial===sid&&!vid.error)clear()})
+}
+quality.onclick=()=>switchQuality(!hd);
+retry.onclick=()=>switchQuality(hd,true);
 function film(file){
- cancelFilm();chapter=0;vid.muted=true;
- viewer.hidden=true;vid.hidden=false;
+ vid.muted=true;viewer.hidden=true;vid.hidden=false;
  $('#modeVid').classList.add('selected');$('#mode3d').classList.remove('selected');
- progress.textContent=l('正在载入短片…','Loading video…');progress.hidden=false;
- vid.onloadedmetadata=()=>{if(chapter)vid.currentTime=chapter};
- vid.onplaying=()=>progress.hidden=true;
- vid.onwaiting=()=>progress.hidden=false;
- vid.onerror=()=>{progress.hidden=false;progress.textContent=l('加载失败，请点此重试','Could not load video. Tap to retry.');progress.onclick=()=>film(file)};
- progress.onclick=null;
- vid.src='assets/'+file+'-web.mp4';vid.play().catch(()=>{if(!vid.error)progress.hidden=true})
+ startClip(file,false,0,0)
 }
+
+
 $('#modeVid').onclick=()=>film('iva');$('#mode3d').onclick=()=>{cancelFilm();showPump()};
 function describe(key){
  const title={iva:l('IVA · 工业三维可视化工作台','IVA · Industrial 3D workbench'),wisland:l('Wisland · Windows 桌面效率工具','Wisland · Windows productivity panel'),reel:l('作品短片','Project reel'),credits:l('素材与署名','Credits')};
@@ -296,7 +404,7 @@ function describe(key){
  let content='';
  if(text[key])content=text[key].map(([h,p])=>'<h4>'+h+'</h4><p>'+p+'</p>').join('');
  if(key==='reel')content='<button class="chapter" data-time="0">00:00　IVA</button><button class="chapter" data-time="16">00:16　Wisland</button><p style="margin-top:12px">'+l('从齿轮泵外观到内部结构，再到 Windows 悬停面板与像素伙伴互动。','From a gear pump and its internal geometry to a Windows hover panel and interactive pixel companions.')+'</p>';
- if(key==='credits')content='<p>'+l('首页三叶结由参数曲线实时生成。三维渲染使用','The homepage trefoil is generated from a parametric curve. 3D rendering uses')+' <a href="assets/three-license.txt" target="_blank" rel="noopener">Three.js · MIT</a>'+l('。','.')+'</p><p>'+l('Wisland 展示个人定制功能，包含面板示意图及本机演示片段。','Wisland shows personal customizations, a reconstructed panel and local demo footage.')+'</p>';
+ if(key==='credits')content='<p>'+l('首页三叶结由参数曲线实时生成。三维渲染使用原生 WebGL，早期版本使用','The homepage trefoil is generated from a parametric curve. Rendering uses native WebGL. Earlier versions used')+' <a href="assets/three-license.txt" target="_blank" rel="noopener">Three.js · MIT</a>'+l('。','.')+'</p><p>'+l('Wisland 展示个人定制功能，包含面板示意图及本机演示片段。','Wisland shows personal customizations, a reconstructed panel and local demo footage.')+'</p>';
  if(key!=='wisland')content+='<small>'+credit()+'</small>';
  $('#explain').innerHTML=content;
  all('[data-time]').forEach(btn=>btn.onclick=()=>seek(+btn.dataset.time))
@@ -312,6 +420,9 @@ $('#close').onclick=()=>modal.close();
 modal.addEventListener('click',e=>{if(e.target!==modal)return;const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()});
 modal.addEventListener('close',()=>{cancelFilm();motion()});
 if(['#iva','#wisland'].includes(location.hash))open(location.hash.slice(1));
+if('serviceWorker' in navigator&&location.protocol==='https:'){
+ window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}),{once:true})
+}
 let timer;
 $('#copyMail').onclick=async()=>{
  const address=$('.mail a').textContent;let ok=false;
