@@ -337,19 +337,23 @@ function partsOf(key){
   const path='assets/'+key+'-stream.mp4';
   const cache=await (async()=>{try{return await caches.open('yurui-stream-v1')}catch{return null}})();
   const saved=await cache?.match(path).catch(()=>null);
-  let cursor=0;
-  for(let n=0;n<2;n++){
+  const bytes=new Uint8Array(size);
+  let cursor=0,pos=0;
+  for(let n=0;n<4;n++){
    const controller=new AbortController();if('serviceWorker' in navigator&&location.protocol==='https:'){
  window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}),{once:true})
 }
 let timer;
-   function arm(){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),n?14000:7000)}
+   function arm(){clearTimeout(timer);timer=setTimeout(()=>controller.abort(),[5200,6500,9500,12000][n])}
    try{
     arm();
-    const resp=!n&&saved?saved:await fetch(path+(n?'?retry=1':''),{signal:controller.signal});
+    const resp=!n&&saved?saved:await fetch(path,{signal:controller.signal,cache:n?'no-store':'default',
+      headers:pos?{Range:'bytes='+pos+'-'}:{}});
     if(!resp.ok)throw Error('video unavailable');
-    const bytes=new Uint8Array(size),reader=resp.body.getReader();
-    let pos=0;
+    if(resp.status===206){
+     if(resp.headers.get('Content-Range')!=='bytes '+pos+'-'+(size-1)+'/'+size)throw Error('bad range')
+    }else pos=0;
+    const reader=resp.body.getReader();
     while(pos<size){
      const {done,value}=await reader.read();
      if(done)throw Error('incomplete video');
@@ -361,7 +365,7 @@ let timer;
     if(!saved||n)cache?.put(path,new Response(bytes,{headers:{'Content-Type':'video/mp4'}})).catch(()=>{});
     return
    }catch(err){
-    if(n){streams.delete(key);chunks.forEach(c=>c.fail(err))}
+    if(n===3){streams.delete(key);chunks.forEach(c=>c.fail(err))}
    }finally{clearTimeout(timer)}
   }
  })().catch(err=>{streams.delete(key);chunks.forEach(c=>c.fail(err))});
@@ -376,19 +380,38 @@ function attachStream(file,sid){
   try{
    media.duration=reel?31.75:clipInfo[file][1];
    const buffer=media.addSourceBuffer(mime);
-   for(let i=0;i<queues.length;i++){
-    if(i)buffer.timestampOffset=16;
-    for(const chunk of queues[i]){
-     const bytes=await chunk;
-     if(sid!==serial||media.readyState!=='open')return;
-     await new Promise((resolve,reject)=>{
+   // Serialize writes, not downloads. Re-append the correct decoder
+   // configuration when switching between the two fragmented MP4s.
+   let pending=Promise.resolve(),active=-1;
+   const append=bytes=>new Promise((resolve,reject)=>{
       const finish=()=>{buffer.onupdateend=buffer.onerror=buffer.onabort=null};
       buffer.onupdateend=()=>{finish();resolve()};
       buffer.onerror=buffer.onabort=()=>{finish();reject(Error('decode'))};
       buffer.appendBuffer(bytes)
-     })
+   });
+   await Promise.all(queues.map(async(parts,i)=>{
+    let init;
+    for(const chunk of parts){
+     const bytes=await chunk;
+     const first=!init;
+     if(first){
+      const d=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      const ftyp=d.getUint32(0);
+      init=bytes.slice(0,ftyp+d.getUint32(ftyp))
+     }
+     if(sid!==serial)return;
+     pending=pending.then(async()=>{
+      if(sid!==serial||media.readyState!=='open')return;
+      if(active!==i){
+       buffer.timestampOffset=i*16;
+       if(!first)await append(init);
+       active=i
+      }
+      await append(bytes)
+     });
+     await pending
     }
-   }
+   }));
    if(sid===serial&&media.readyState==='open')media.endOfStream()
   }catch{if(sid===serial)vid.onerror?.()}
  },{once:true});
