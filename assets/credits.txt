@@ -1,0 +1,15 @@
+陈煜睿个人作品集 | Yurui Chen
+模型与动态内容说明
+
+SW-GP12 gear pump - Assembly
+原作者 Schutawill Industrial Federation Group Ltd (www.schutawill.com)
+https://www.schutawill.com/cad/step/SW-GP12_assembly.step
+CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+原 STEP 经 IVA 转换为三角网格。作品集对网格重新着色、编排几何展开、制作交互视图并剪辑演示片段。仅作结构展示，不代表原作者背书。未包含原始 CAD 文件。
+The SW-GP12 model by Schutawill is licensed under CC BY 4.0. Changes include mesh conversion via IVA, new materials, an exploded view, interactive controls and edited footage. No endorsement is implied.
+
+Wisland 展示本机定制版本的悬停面板和伙伴互动。卡片封面是重绘的面板示意，使用示例数据。视频展示原有界面语言。
+The Wisland card depicts a reconstructed panel with example data. The clips show the locally customized interface in its original language.
+
+三维图形使用 Three.js (MIT)，见 three-license.txt。
+3D rendering uses Three.js under the MIT license. See three-license.txt.
